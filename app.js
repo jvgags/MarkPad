@@ -68,6 +68,7 @@ const hello = name => \`Hello, \${name}!\`;
       { type:'file', id:'scratch', name:'Scratch.md', content:'# Scratch\n\nJot things here…\n' },
     ],
     activeId:        'welcome',
+    openTabs:        ['welcome'],
     theme:           'slate',
     view:            'split',
     tocOpen:         false,
@@ -84,6 +85,7 @@ const hello = name => \`Hello, \${name}!\`;
     if (raw) {
       const parsed = JSON.parse(raw);
       state = Object.assign({}, DEFAULT, parsed);
+      if (!Array.isArray(parsed.openTabs)) state.openTabs = parsed.activeId ? [parsed.activeId] : [];
       // make sure required keys exist
       if (!Array.isArray(state.tree) || !state.tree.length) state.tree = DEFAULT.tree;
     } else {
@@ -224,11 +226,83 @@ const hello = name => \`Hello, \${name}!\`;
   const tocEmpty     = $('#toc-empty');
   const ctxMenu      = $('#ctx-menu');
   const docTitleText = $('#doc-title-text');
+  const docTabsEl    = $('#doc-tabs');
   const shortcutsMdl = $('#shortcuts-modal');
   const fontMdl      = $('#font-modal');
   const backupMdl    = $('#backup-modal');
 
   // ── Render helpers ─────────────────────────────────────────
+  function renderTabs() {
+    docTabsEl.innerHTML = '';
+    state.openTabs = state.openTabs || [];
+    state.openTabs.forEach(id => {
+      const file = findNode(id);
+      if (!file || file.type !== 'file') return;
+      const tab = document.createElement('div');
+      tab.className = 'doc-tab' + (id === state.activeId ? ' active' : '');
+      tab.dataset.tabId = id;
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-selected', id === state.activeId ? 'true' : 'false');
+      tab.tabIndex = id === state.activeId ? 0 : -1;
+      tab.title = file.name;
+      const name = document.createElement('span');
+      name.className = 'doc-tab-name';
+      name.textContent = file.name;
+      tab.appendChild(name);
+      const close = document.createElement('button');
+      close.className = 'doc-tab-close';
+      close.type = 'button';
+      close.dataset.closeTab = id;
+      close.setAttribute('aria-label', 'Close ' + file.name);
+      close.textContent = '×';
+      tab.appendChild(close);
+      docTabsEl.appendChild(tab);
+    });
+  }
+
+  function closeTab(id) {
+    const index = state.openTabs.indexOf(id);
+    if (index < 0) return;
+    state.openTabs.splice(index, 1);
+    if (state.activeId === id) {
+      const nextId = state.openTabs[Math.min(index, state.openTabs.length - 1)];
+      if (nextId) loadFile(nextId);
+      else {
+        state.activeId = null;
+        editorEl.value = '';
+        renderPreview('');
+        updateStats('');
+        updateCursor();
+        updateDocTitle();
+        renderTree();
+        renderTabs();
+        buildToc();
+        queueSave();
+      }
+    } else {
+      renderTabs();
+      queueSave();
+    }
+  }
+
+  docTabsEl.addEventListener('click', e => {
+    const close = e.target.closest('[data-close-tab]');
+    if (close) {
+      e.stopPropagation();
+      closeTab(close.dataset.closeTab);
+      return;
+    }
+    const tab = e.target.closest('[data-tab-id]');
+    if (tab) loadFile(tab.dataset.tabId);
+  });
+  docTabsEl.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const tab = e.target.closest('[data-tab-id]');
+    if (!tab || e.target.closest('[data-close-tab]')) return;
+    e.preventDefault();
+    loadFile(tab.dataset.tabId);
+  });
+
   function renderPreview(txt) { previewEl.innerHTML = MD.parse(txt || ''); }
 
   function updateDocTitle() {
@@ -261,6 +335,7 @@ const hello = name => \`Hello, \${name}!\`;
         f.name = newName;
         docTitleText.textContent = newName.replace(/\.md$/i, '');
         renderTree();
+        renderTabs();
         queueSave();
       } else {
         docTitleText.textContent = displayName;
@@ -433,12 +508,15 @@ const hello = name => \`Hello, \${name}!\`;
   function loadFile(id) {
     const f = findNode(id);
     if (!f || f.type!=='file') return;
+    state.openTabs = state.openTabs || [];
+    if (!state.openTabs.includes(id)) state.openTabs.push(id);
     state.activeId = id;
     editorEl.value = f.content;
     renderPreview(f.content);
     updateStats(f.content);
     updateDocTitle();
     renderTree();
+    renderTabs();
     buildToc();
     queueSave();
   }
@@ -474,11 +552,13 @@ const hello = name => \`Hello, \${name}!\`;
   function deleteFile(id) {
     if (flatFiles(state.tree).length<=1) { alert('Must keep at least one file.'); return; }
     removeNode(id, state.tree);
+    state.openTabs = (state.openTabs || []).filter(tabId => tabId !== id);
     if (state.activeId===id) {
       const rem = flatFiles(state.tree);
-      state.activeId = rem[0]?.id||null;
+      state.activeId = state.openTabs[0] || rem[0]?.id || null;
     }
     state.activeId ? loadFile(state.activeId) : renderTree();
+    renderTabs();
     queueSave();
   }
 
@@ -511,11 +591,14 @@ const hello = name => \`Hello, \${name}!\`;
     if (flatFiles(state.tree).length - kids.length < 1 && kids.length>0) { alert('Cannot delete: need at least one file.'); return; }
     if (kids.length && !confirm(`Delete "${folder.name}" and its ${kids.length} file(s)?`)) return;
     removeNode(id, state.tree);
+    const removedIds = new Set(kids.map(file => file.id));
+    state.openTabs = (state.openTabs || []).filter(tabId => !removedIds.has(tabId));
     if (kids.find(f=>f.id===state.activeId)) {
       const rem = flatFiles(state.tree);
-      state.activeId = rem[0]?.id||null;
+      state.activeId = state.openTabs[0] || rem[0]?.id || null;
     }
     state.activeId ? loadFile(state.activeId) : renderTree();
+    renderTabs();
     queueSave();
   }
 
@@ -544,6 +627,7 @@ const hello = name => \`Hello, \${name}!\`;
       if (save && node) {
         node.name = el.textContent.trim() || original;
         el.textContent = node.name;
+        if (type === 'file') renderTabs();
         queueSave();
         if (node.id === state.activeId) updateDocTitle();
       } else if (node) {
@@ -1015,13 +1099,27 @@ const hello = name => \`Hello, \${name}!\`;
       if (!confirm('Replace your entire workspace with this backup? This cannot be undone.')) return;
       // merge into state
       Object.assign(state, pendingRestore);
+      const restoredFileIds = new Set(flatFiles(state.tree).map(file => file.id));
+      state.openTabs = Array.isArray(pendingRestore.openTabs)
+        ? pendingRestore.openTabs.filter(tabId => restoredFileIds.has(tabId))
+        : [];
       saveState();
       applyFontVars();
       applyTheme(state.theme);
       applyView(state.view);
       renderTree();
-      const start = findNode(state.activeId) || flatFiles(state.tree)[0];
+      const start = findNode(state.activeId) || (state.openTabs.length ? findNode(state.openTabs[0]) : null);
       if (start) loadFile(start.id);
+      else {
+        state.activeId = null;
+        editorEl.value = '';
+        renderPreview('');
+        updateStats('');
+        updateDocTitle();
+        renderTree();
+        renderTabs();
+        buildToc();
+      }
       backupMdl.classList.remove('open');
       showToast('Workspace restored ✓');
     });
@@ -1721,9 +1819,23 @@ const hello = name => \`Hello, \${name}!\`;
     applyTheme(state.theme);
     applyView(state.view);
     if (state.tocOpen) tocSidebar.classList.remove('collapsed');
+    const validFileIds = new Set(flatFiles(state.tree).map(file => file.id));
+    state.openTabs = Array.isArray(state.openTabs)
+      ? state.openTabs.filter(tabId => validFileIds.has(tabId))
+      : [];
+    if (validFileIds.has(state.activeId) && !state.openTabs.includes(state.activeId)) state.openTabs.push(state.activeId);
     renderTree();
-    const start=findNode(state.activeId)||flatFiles(state.tree)[0];
+    const start=findNode(state.activeId) || (state.openTabs.length ? findNode(state.openTabs[0]) : null);
     if(start) loadFile(start.id);
+    else {
+      state.activeId = null;
+      editorEl.value = '';
+      renderPreview('');
+      updateStats('');
+      updateDocTitle();
+      renderTabs();
+      buildToc();
+    }
     updateCursor();
   }
 
