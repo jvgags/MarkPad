@@ -313,6 +313,68 @@ const hello = name => \`Hello, \${name}!\`;
     return out;
   }
 
+  function sortFolder(folderId, descending) {
+    const folder = findNode(folderId);
+    if (!folder || folder.type !== 'folder') return;
+    if (typeof descending !== 'boolean') descending = folder.sortDescending !== true;
+    folder.sortDescending = descending;
+    folder.children = folder.children || [];
+    folder.children.sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
+      return a.name.localeCompare(b.name, undefined, { sensitivity:'base', numeric:true }) * (descending ? -1 : 1);
+    });
+    renderTree();
+    queueSave();
+    showToast('Contents of "' + folder.name + '" sorted ' + (descending ? 'Z–A' : 'A–Z'));
+  }
+
+  function sortAllFolders(descending) {
+    function sortNodes(nodes) {
+      nodes.sort((a, b) => {
+        if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
+        return a.name.localeCompare(b.name, undefined, { sensitivity:'base', numeric:true }) * (descending ? -1 : 1);
+      });
+      nodes.forEach(node => {
+        if (node.type === 'folder') {
+          node.sortDescending = descending;
+          sortNodes(node.children || []);
+        }
+      });
+    }
+    sortNodes(state.tree);
+    renderTree();
+    queueSave();
+    showToast('All folders sorted ' + (descending ? 'Z–A' : 'A–Z'));
+  }
+
+  function setAllFoldersOpen(open) {
+    function update(nodes) {
+      nodes.forEach(node => {
+        if (node.type !== 'folder') return;
+        node.open = open;
+        update(node.children || []);
+      });
+    }
+    update(state.tree);
+    renderTree();
+    queueSave();
+  }
+
+  function setDescendantsOpen(folderId, open) {
+    const folder = findNode(folderId);
+    if (!folder || folder.type !== 'folder') return;
+    function update(nodes) {
+      nodes.forEach(node => {
+        if (node.type !== 'folder') return;
+        node.open = open;
+        update(node.children || []);
+      });
+    }
+    update(folder.children || []);
+    renderTree();
+    queueSave();
+  }
+
   // Check if `ancestorId` is an ancestor of `nodeId` (to prevent circular drops)
   function isAncestor(ancestorId, nodeId) {
     const node = findNode(ancestorId);
@@ -335,6 +397,7 @@ const hello = name => \`Hello, \${name}!\`;
     <svg class="folder-icon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="${iconPath}"/></svg>
     <span class="folder-name" data-id="${f.id}">${escH(f.name)}</span>
     <div class="folder-actions">
+      <button class="tree-btn tree-sort-btn" data-action="sort-folder" data-id="${f.id}" data-tip="Switch sort order to ${f.sortDescending ? 'A–Z' : 'Z–A'}">${f.sortDescending ? 'Z–A' : 'A–Z'}</button>
       <button class="tree-btn" data-action="new-subfolder-in" data-id="${f.id}" data-tip="New subfolder inside ${escH(f.name)}">
         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
       </button>
@@ -540,27 +603,27 @@ const hello = name => \`Hello, \${name}!\`;
   fileTreeEl.addEventListener('dragover', e => {
     if (!_dragId) return;
 
-    // Targets in priority order: folder-row (drop INTO), file-item (drop ADJACENT)
+    // Folder center drops nest; folder edges and files allow sibling reordering.
     const folderRow = e.target.closest('.folder-row');
     const fileItem  = e.target.closest('.file-item');
+    const targetRow = folderRow || fileItem;
 
     // Self-drop guard
-    if (folderRow && folderRow.dataset.id === _dragId) return;
-    if (fileItem  && fileItem.dataset.id  === _dragId) return;
-    // Ancestor guard: can't drop a folder into its own descendant
+    if (targetRow && targetRow.dataset.id === _dragId) return;
+    // A folder cannot be moved into or beside one of its descendants.
     if (folderRow && _dragType === 'folder' && isAncestor(_dragId, folderRow.dataset.id)) return;
 
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
     clearDropIndicators();
 
-    if (folderRow) {
-      // Hovering a folder row → drop INTO that folder
-      folderRow.classList.add('drag-over-folder');
-    } else if (fileItem) {
-      // Hovering a file → above/below indicator
-      const rect = fileItem.getBoundingClientRect();
-      fileItem.classList.add(e.clientY < rect.top + rect.height / 2 ? 'drag-over-top' : 'drag-over-bottom');
+    if (targetRow) {
+      const rect = targetRow.getBoundingClientRect();
+      const edge = Math.min(10, rect.height * .25);
+      const placement = e.clientY < rect.top + edge ? 'top'
+        : e.clientY > rect.bottom - edge ? 'bottom'
+        : folderRow ? 'inside' : (e.clientY < rect.top + rect.height / 2 ? 'top' : 'bottom');
+      targetRow.classList.add(placement === 'inside' ? 'drag-over-folder' : `drag-over-${placement}`);
     }
   });
 
@@ -574,42 +637,40 @@ const hello = name => \`Hello, \${name}!\`;
 
     const folderRow = e.target.closest('.folder-row');
     const fileItem  = e.target.closest('.file-item');
+    const targetRow = folderRow || fileItem;
     clearDropIndicators();
 
-    if (folderRow) {
-      // ── DROP INTO FOLDER ──
-      const targetFolderId = folderRow.dataset.id;
-      if (targetFolderId === _dragId) return;
-      if (_dragType === 'folder' && isAncestor(_dragId, targetFolderId)) return;
-
-      const dragged = findNode(_dragId); if (!dragged) return;
-      removeNode(_dragId, state.tree);
-      const targetFolder = findNode(targetFolderId);
-      if (targetFolder && targetFolder.type === 'folder') {
-        targetFolder.children = targetFolder.children || [];
-        targetFolder.children.push(dragged);
-        targetFolder.open = true;
-      }
-      renderTree(); queueSave();
-
-    } else if (fileItem) {
-      // ── DROP ADJACENT TO FILE ──
-      const targetId = fileItem.dataset.id;
+    if (targetRow) {
+      const targetId = targetRow.dataset.id;
       if (targetId === _dragId) return;
+      if (folderRow && _dragType === 'folder' && isAncestor(_dragId, targetId)) return;
 
-      const rect   = fileItem.getBoundingClientRect();
-      const before = e.clientY < rect.top + rect.height / 2;
+      const rect = targetRow.getBoundingClientRect();
+      const edge = Math.min(10, rect.height * .25);
+      const inside = !!folderRow && e.clientY >= rect.top + edge && e.clientY <= rect.bottom - edge;
+      const before = folderRow
+        ? e.clientY < rect.top + edge
+        : e.clientY < rect.top + rect.height / 2;
       const dragged = findNode(_dragId); if (!dragged) return;
       removeNode(_dragId, state.tree);
 
-      function insertAdj(nodes) {
-        for (let i = 0; i < nodes.length; i++) {
-          if (nodes[i].id === targetId) { nodes.splice(before ? i : i+1, 0, dragged); return true; }
-          if (nodes[i].children && insertAdj(nodes[i].children)) return true;
+      if (inside) {
+        const targetFolder = findNode(targetId);
+        if (targetFolder && targetFolder.type === 'folder') {
+          targetFolder.children = targetFolder.children || [];
+          targetFolder.children.push(dragged);
+          targetFolder.open = true;
         }
-        return false;
+      } else {
+        function insertAdjacent(nodes) {
+          for (let i = 0; i < nodes.length; i++) {
+            if (nodes[i].id === targetId) { nodes.splice(before ? i : i + 1, 0, dragged); return true; }
+            if (nodes[i].children && insertAdjacent(nodes[i].children)) return true;
+          }
+          return false;
+        }
+        if (!insertAdjacent(state.tree)) state.tree.push(dragged);
       }
-      if (!insertAdj(state.tree)) state.tree.push(dragged);
       renderTree(); queueSave();
     }
 
@@ -646,6 +707,14 @@ const hello = name => \`Hello, \${name}!\`;
       add('✏️  Rename',          ()=>beginRename(id,'folder'));
       add('📄  New file here',   ()=>newFile(id));
       add('📂  New subfolder',   ()=>newFolder(id));
+      add('▸  Expand subfolders', ()=>setDescendantsOpen(id, true));
+      add('▾  Collapse subfolders', ()=>setDescendantsOpen(id, false));
+      sep();
+      add('🔤  Sort contents A–Z', ()=>sortFolder(id, false));
+      add('🔤  Sort contents Z–A', ()=>sortFolder(id, true));
+      sep();
+      add('🗂  Sort all folders A–Z', ()=>sortAllFolders(false));
+      add('🗂  Sort all folders Z–A', ()=>sortAllFolders(true));
       add('📁  Move to…',       ()=>moveDialog(id,'folder'));
       sep();
       add('🗑  Delete folder',   ()=>deleteFolder(id), true);
@@ -1152,6 +1221,9 @@ const hello = name => \`Hello, \${name}!\`;
       case 'table':         block('\n| Col 1 | Col 2 | Col 3 |\n|-------|-------|-------|\n| Cell  | Cell  | Cell  |\n'); break;
       case 'new-file':      newFile(); break;
       case 'new-folder':    newFolder(); break;
+      case 'sort-folder':   sortFolder(id); break;
+      case 'expand-all-folders':  setAllFoldersOpen(true); break;
+      case 'collapse-all-folders': setAllFoldersOpen(false); break;
       case 'new-file-in':   newFile(id); break;
       case 'new-subfolder-in': newFolder(id); break;
       case 'delete-file':   deleteFile(id); break;
