@@ -1766,7 +1766,13 @@ const hello = name => \`Hello, \${name}!\`;
       a.addEventListener('click', e => {
         e.preventDefault();
         jumpToHeading(h.text, h.level, i, h.line);
+        _tocManualIndex = i;
+        clearTimeout(_tocManualTimer);
         setActiveTocItem(a);
+        _tocManualTimer = setTimeout(() => {
+          _tocManualIndex = null;
+          syncActiveTocFromScroll();
+        }, 900);
       });
       tocList.appendChild(a);
     });
@@ -1778,7 +1784,9 @@ const hello = name => \`Hello, \${name}!\`;
   // Use the parsed heading index and source line so duplicate titles stay distinct.
   function jumpToHeading(text, level, headingIndex, lineIndex) {
     // Jump in preview pane
+    const previewPane = $('#preview-pane');
     const headingEls  = previewEl.querySelectorAll('h1,h2,h3,h4,h5,h6');
+    const previewTarget = headingIndex != null ? headingEls[headingIndex] : null;
     if (headingIndex == null) for (const el of headingEls) {
       if (el.tagName.toLowerCase() === `h${level}` &&
           el.textContent.trim() === text) {
@@ -1789,13 +1797,6 @@ const hello = name => \`Hello, \${name}!\`;
         break;
       }
     }
-    if (headingIndex != null && headingEls[headingIndex]) {
-      const el = headingEls[headingIndex];
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      el.classList.add('toc-flash');
-      setTimeout(() => el.classList.remove('toc-flash'), 900);
-    }
-
     // Also move editor cursor to that heading line
     const lines = editorEl.value.split('\n');
     const hashes = '#'.repeat(level);
@@ -1816,24 +1817,41 @@ const hello = name => \`Hello, \${name}!\`;
       editorEl.setSelectionRange(charPos, charPos + lines[lineIndex].length);
       editorEl.scrollTop = editorEl.scrollHeight * (lineIndex / Math.max(lines.length, 1));
     }
+    if (previewTarget) {
+      requestAnimationFrame(() => {
+        const label = previewPane.querySelector('.pane-label');
+        const paneTop = previewPane.getBoundingClientRect().top;
+        const headingTop = previewTarget.getBoundingClientRect().top;
+        const visibleTop = paneTop + (label ? label.getBoundingClientRect().height : 0) + 8;
+        const targetScrollTop = previewPane.scrollTop + headingTop - visibleTop;
+        previewPane.scrollTo({ top:Math.max(0, targetScrollTop), behavior:'smooth' });
+        previewTarget.classList.add('toc-flash');
+        setTimeout(() => previewTarget.classList.remove('toc-flash'), 900);
+      });
+    }
   }
 
   function setActiveTocItem(el) {
     $$('.toc-item.active', tocList).forEach(x => x.classList.remove('active'));
     if (!el) return;
     el.classList.add('active');
-    const listRect = tocList.getBoundingClientRect();
-    const itemRect = el.getBoundingClientRect();
-    if (itemRect.top < listRect.top) {
-      tocList.scrollTo({ top: tocList.scrollTop - (listRect.top - itemRect.top), behavior:'smooth' });
-    } else if (itemRect.bottom > listRect.bottom) {
-      tocList.scrollTo({ top: tocList.scrollTop + (itemRect.bottom - listRect.bottom), behavior:'smooth' });
+    const listTop = tocList.scrollTop;
+    const itemTop = el.getBoundingClientRect().top - tocList.getBoundingClientRect().top + listTop;
+    const itemBottom = itemTop + el.offsetHeight;
+    if (itemTop < listTop) {
+      tocList.scrollTo({ top: Math.max(0, itemTop - 6), behavior:'smooth' });
+    } else if (itemBottom > listTop + tocList.clientHeight) {
+      tocList.scrollTo({ top: itemBottom - tocList.clientHeight + 6, behavior:'smooth' });
     }
   }
+
+  let _tocManualIndex = null;
+  let _tocManualTimer;
 
   // Sync active TOC item based on which heading is near the top of preview scroll
   function syncActiveTocFromScroll() {
     if (tocSidebar.classList.contains('collapsed')) return;
+    if (_tocManualIndex !== null) return;
     const previewPaneEl = $('#preview-pane');
     const targetTop = previewPaneEl.getBoundingClientRect().top + 60;
     const headingEls = [...previewEl.querySelectorAll('h1,h2,h3,h4,h5,h6')];
