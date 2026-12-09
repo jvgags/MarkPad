@@ -935,6 +935,113 @@ const hello = name => \`Hello, \${name}!\`;
     queueSave();
   }
 
+  function htmlToMarkdown(html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const tick = String.fromCharCode(96);
+    const tickRuns = new RegExp(tick + '+', 'g');
+    const inline = node => {
+      if (node.nodeType === Node.TEXT_NODE) return node.nodeValue.replace(/\s+/g, ' ');
+      if (node.nodeType !== Node.ELEMENT_NODE) return '';
+      const tag = node.tagName.toLowerCase();
+      if (tag === 'br') return '\n';
+      if (tag === 'img') {
+        const alt = (node.getAttribute('alt') || '').replace(/]/g, '\\]');
+        const src = (node.getAttribute('src') || '').replace(/\s/g, '%20').replace(/\)/g, '%29');
+        return src ? '![' + alt + '](' + src + ')' : alt;
+      }
+      let value = Array.from(node.childNodes).map(inline).join('');
+      const style = node.getAttribute('style') || '';
+      if (tag === 'strong' || tag === 'b' || /font-weight\s*:\s*(bold|[6-9]00)/i.test(style)) return '**' + value + '**';
+      if (tag === 'em' || tag === 'i' || /font-style\s*:\s*italic/i.test(style)) return '*' + value + '*';
+      if (tag === 'del' || tag === 's' || tag === 'strike' || /text-decoration[^;]*line-through/i.test(style)) return '~~' + value + '~~';
+      if (tag === 'u') return '<u>' + value + '</u>';
+      if (tag === 'code') {
+        const fence = tick.repeat(Math.max(1, ...((value.match(tickRuns) || []).map(run => run.length + 1))));
+        return fence + value + fence;
+      }
+      if (tag === 'a') {
+        const href = (node.getAttribute('href') || '').replace(/\s/g, '%20').replace(/\)/g, '%29');
+        return href ? '[' + value.trim() + '](' + href + ')' : value;
+      }
+      return value;
+    };
+
+    const listToMarkdown = (listNode, depth) => {
+      const ordered = listNode.tagName.toLowerCase() === 'ol';
+      const start = Math.max(1, Number(listNode.getAttribute('start')) || 1);
+      const out = [];
+      Array.from(listNode.children).filter(child => child.tagName.toLowerCase() === 'li').forEach((item, index) => {
+        let text = '';
+        const nested = [];
+        Array.from(item.childNodes).forEach(child => {
+          if (child.nodeType === Node.ELEMENT_NODE && /^(ul|ol)$/i.test(child.tagName)) nested.push(child);
+          else if (child.nodeType === Node.ELEMENT_NODE && /^(p|div)$/i.test(child.tagName)) text += (text ? ' ' : '') + inline(child).trim();
+          else text += inline(child);
+        });
+        const marker = ordered ? (start + index) + '. ' : '- ';
+        const pad = '  '.repeat(depth);
+        const lines = text.trim().split('\n');
+        out.push(pad + marker + (lines.shift() || ''));
+        lines.forEach(line => out.push(pad + '  ' + line));
+        nested.forEach(list => out.push(listToMarkdown(list, depth + 1)));
+      });
+      return out.join('\n');
+    };
+
+    const block = node => {
+      if (node.nodeType === Node.TEXT_NODE) return node.nodeValue.trim();
+      if (node.nodeType !== Node.ELEMENT_NODE) return '';
+      const tag = node.tagName.toLowerCase();
+      if (tag === 'script' || tag === 'style' || tag === 'meta' || tag === 'link') return '';
+      if (/^h[1-6]$/.test(tag)) return '#'.repeat(Number(tag[1])) + ' ' + inline(node).trim();
+      if (tag === 'p') return inline(node).trim();
+      if (tag === 'pre') {
+        const code = node.textContent.replace(/\n+$/, '');
+        const codeNode = node.querySelector('code');
+        const langClass = codeNode ? (codeNode.className.match(/(?:language-|lang-)([\w+-]+)/) || [])[1] : '';
+        const longest = Math.max(2, ...((code.match(tickRuns) || []).map(run => run.length)));
+        const fence = tick.repeat(longest + 1);
+        return fence + langClass + '\n' + code + '\n' + fence;
+      }
+      if (tag === 'ul' || tag === 'ol') return listToMarkdown(node, 0);
+      if (tag === 'blockquote') {
+        const quote = blocks(node.childNodes);
+        return quote.split('\n').map(line => line ? '> ' + line : '>').join('\n');
+      }
+      if (tag === 'hr') return '---';
+      if (tag === 'table') {
+        const rows = Array.from(node.querySelectorAll('tr')).map(row =>
+          Array.from(row.children).map(cell => inline(cell).trim().replace(/\|/g, '\\|'))
+        ).filter(row => row.length);
+        if (!rows.length) return '';
+        const header = rows[0];
+        const divider = header.map(() => '---');
+        return [header, divider, ...rows.slice(1)].map(row => '| ' + row.join(' | ') + ' |').join('\n');
+      }
+      const children = Array.from(node.childNodes);
+      if (children.some(child => child.nodeType === Node.ELEMENT_NODE && /^(p|div|h[1-6]|ul|ol|blockquote|pre|table|hr)$/i.test(child.tagName))) {
+        return blocks(children);
+      }
+      return inline(node).trim();
+    };
+
+    function blocks(nodes) {
+      return Array.from(nodes).map(block).filter(value => value.trim()).join('\n\n');
+    }
+    return blocks(doc.body.childNodes).replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  editorEl.addEventListener('paste', e => {
+    const html = e.clipboardData && e.clipboardData.getData('text/html');
+    if (!html) return;
+    const markdown = htmlToMarkdown(html);
+    if (!markdown) return;
+    e.preventDefault();
+    editorEl.setRangeText(markdown, editorEl.selectionStart, editorEl.selectionEnd, 'end');
+    onInput();
+    updateCursor();
+  });
+
   // ── Keyboard shortcuts ─────────────────────────────────────
   editorEl.addEventListener('keydown', e=>{
     const ctrl=e.ctrlKey||e.metaKey;
@@ -1618,7 +1725,8 @@ const hello = name => \`Hello, \${name}!\`;
     const headings = [];
     const lines = src.split('\n');
     let inFence = false;
-    for (const line of lines) {
+    for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+      const line = lines[lineIndex];
       // Skip fenced code blocks
       if (/^```/.test(line)) { inFence = !inFence; continue; }
       if (inFence) continue;
@@ -1626,6 +1734,7 @@ const hello = name => \`Hello, \${name}!\`;
       if (m) {
         headings.push({
           level: m[1].length,
+          line: lineIndex,
           text:  m[2].replace(/[*_`~\[\]]/g, '').trim(),  // strip inline MD
         });
       }
@@ -1656,7 +1765,7 @@ const hello = name => \`Hello, \${name}!\`;
       a.href        = '#';
       a.addEventListener('click', e => {
         e.preventDefault();
-        jumpToHeading(h.text, h.level);
+        jumpToHeading(h.text, h.level, i, h.line);
         setActiveTocItem(a);
       });
       tocList.appendChild(a);
@@ -1666,13 +1775,11 @@ const hello = name => \`Hello, \${name}!\`;
     syncActiveTocFromScroll();
   }
 
-  // Jump in PREVIEW pane: find the heading element by text match and scroll to it
-  // Also jump in EDITOR: find the line and set cursor there
-  function jumpToHeading(text, level) {
+  // Use the parsed heading index and source line so duplicate titles stay distinct.
+  function jumpToHeading(text, level, headingIndex, lineIndex) {
     // Jump in preview pane
-    const previewPane = $('#preview-pane');
     const headingEls  = previewEl.querySelectorAll('h1,h2,h3,h4,h5,h6');
-    for (const el of headingEls) {
+    if (headingIndex == null) for (const el of headingEls) {
       if (el.tagName.toLowerCase() === `h${level}` &&
           el.textContent.trim() === text) {
         el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1682,11 +1789,17 @@ const hello = name => \`Hello, \${name}!\`;
         break;
       }
     }
+    if (headingIndex != null && headingEls[headingIndex]) {
+      const el = headingEls[headingIndex];
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      el.classList.add('toc-flash');
+      setTimeout(() => el.classList.remove('toc-flash'), 900);
+    }
 
     // Also move editor cursor to that heading line
     const lines = editorEl.value.split('\n');
     const hashes = '#'.repeat(level);
-    for (let i = 0; i < lines.length; i++) {
+    if (lineIndex == null) for (let i = 0; i < lines.length; i++) {
       if (lines[i].match(new RegExp(`^${hashes}\\s+`)) &&
           lines[i].replace(/^#+\s+/, '').replace(/[*_`~\[\]]/g, '').trim() === text) {
         // Calculate char offset
@@ -1697,24 +1810,38 @@ const hello = name => \`Hello, \${name}!\`;
         break;
       }
     }
+    if (lineIndex != null && lineIndex >= 0 && lineIndex < lines.length) {
+      const charPos = lines.slice(0, lineIndex).join('\n').length + (lineIndex > 0 ? 1 : 0);
+      editorEl.focus();
+      editorEl.setSelectionRange(charPos, charPos + lines[lineIndex].length);
+      editorEl.scrollTop = editorEl.scrollHeight * (lineIndex / Math.max(lines.length, 1));
+    }
   }
 
   function setActiveTocItem(el) {
     $$('.toc-item.active', tocList).forEach(x => x.classList.remove('active'));
-    if (el) el.classList.add('active');
+    if (!el) return;
+    el.classList.add('active');
+    const listRect = tocList.getBoundingClientRect();
+    const itemRect = el.getBoundingClientRect();
+    if (itemRect.top < listRect.top) {
+      tocList.scrollTo({ top: tocList.scrollTop - (listRect.top - itemRect.top), behavior:'smooth' });
+    } else if (itemRect.bottom > listRect.bottom) {
+      tocList.scrollTo({ top: tocList.scrollTop + (itemRect.bottom - listRect.bottom), behavior:'smooth' });
+    }
   }
 
   // Sync active TOC item based on which heading is near the top of preview scroll
   function syncActiveTocFromScroll() {
     if (tocSidebar.classList.contains('collapsed')) return;
     const previewPaneEl = $('#preview-pane');
-    const scrollTop = previewPaneEl.scrollTop + 60; // offset for label bar
+    const targetTop = previewPaneEl.getBoundingClientRect().top + 60;
     const headingEls = [...previewEl.querySelectorAll('h1,h2,h3,h4,h5,h6')];
     if (!headingEls.length) return;
 
-    let activeIdx = 0;
+    let activeIdx = -1;
     for (let i = 0; i < headingEls.length; i++) {
-      if (headingEls[i].offsetTop <= scrollTop) activeIdx = i;
+      if (headingEls[i].getBoundingClientRect().top <= targetTop) activeIdx = i;
       else break;
     }
 
