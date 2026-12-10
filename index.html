@@ -207,7 +207,10 @@
           </div>
         </div>
 
-        <textarea id="editor" spellcheck="true" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="Start writing…"></textarea>
+        <div id="editor-surface">
+          <pre id="editor-highlight" aria-hidden="true"></pre>
+          <textarea id="editor" spellcheck="true" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="Start writing…"></textarea>
+        </div>
       </div>
       <div id="splitter" data-tip="Drag to resize panes"></div>
       <div id="preview-pane">

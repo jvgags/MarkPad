@@ -208,6 +208,7 @@ const hello = name => \`Hello, \${name}!\`;
 
   // ── DOM refs ───────────────────────────────────────────────
   const editorEl     = $('#editor');
+  const editorHighlightEl = $('#editor-highlight');
   const previewEl    = $('#preview-content');
   const fileTreeEl   = $('#file-tree');
   const themeSelect  = $('#theme-select');
@@ -232,6 +233,56 @@ const hello = name => \`Hello, \${name}!\`;
   const backupMdl    = $('#backup-modal');
 
   // ── Render helpers ─────────────────────────────────────────
+  function highlightMarkdownInline(text) {
+    const escaped = escH(text);
+    const tick = String.fromCharCode(96);
+    const pattern = new RegExp('(' + tick + '+[^' + tick + '\\n]+' + tick + '+|\\*\\*.+?\\*\\*|__.+?__|~~.+?~~|\\[[^\\]]+\\]\\([^)]+\\)|\\*[^*\\n]+\\*|_[^_\\n]+_)', 'g');
+    return escaped.replace(pattern, token => {
+      let cls = 'md-em';
+      if (token[0] === tick) cls = 'md-code';
+      else if (token.startsWith('**') || token.startsWith('__')) cls = 'md-bold';
+      else if (token.startsWith('~~')) cls = 'md-strike';
+      else if (token.startsWith('[')) cls = 'md-link';
+      return '<span class="' + cls + '">' + token + '</span>';
+    });
+  }
+
+  function renderEditorHighlight() {
+    if (!editorHighlightEl) return;
+    const source = editorEl.value;
+    if (!source) {
+      editorHighlightEl.innerHTML = '<span class="md-placeholder">Start writing…</span>';
+      return;
+    }
+    const tick = String.fromCharCode(96);
+    const fencePattern = new RegExp('^ {0,3}(' + tick + '{3,}|~{3,})');
+    const lines = source.split('\n');
+    let inFence = false;
+    editorHighlightEl.innerHTML = lines.map(line => {
+      const fence = line.match(fencePattern);
+      if (fence) {
+        inFence = !inFence;
+        return '<span class="md-fence">' + escH(line) + '</span>';
+      }
+      if (inFence) return '<span class="md-code-line">' + escH(line) + '</span>';
+      const heading = line.match(/^( {0,3})(#{1,6})(\s+)(.*)$/);
+      if (heading) {
+        return escH(heading[1]) + '<span class="md-heading-mark">' + heading[2] + '</span>' +
+          escH(heading[3]) + '<span class="md-heading md-h' + heading[2].length + '">' + highlightMarkdownInline(heading[4]) + '</span>';
+      }
+      const quote = line.match(/^( {0,3}>+\s?)(.*)$/);
+      if (quote) return '<span class="md-quote-mark">' + escH(quote[1]) + '</span>' + highlightMarkdownInline(quote[2]);
+      const list = line.match(/^(\s*)([-*+]|\d+[.)])(\s+)(.*)$/);
+      if (list) return escH(list[1]) + '<span class="md-list-mark">' + list[2] + '</span>' + escH(list[3]) + highlightMarkdownInline(list[4]);
+      if (/^\s*(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/.test(line)) {
+        return '<span class="md-rule">' + escH(line) + '</span>';
+      }
+      return highlightMarkdownInline(line);
+    }).join('\n');
+    editorHighlightEl.scrollTop = editorEl.scrollTop;
+    editorHighlightEl.scrollLeft = editorEl.scrollLeft;
+  }
+
   function renderTabs() {
     docTabsEl.innerHTML = '';
     state.openTabs = state.openTabs || [];
@@ -249,36 +300,26 @@ const hello = name => \`Hello, \${name}!\`;
       name.className = 'doc-tab-name';
       name.textContent = file.name;
       tab.appendChild(name);
-      const close = document.createElement('button');
-      close.className = 'doc-tab-close';
-      close.type = 'button';
-      close.dataset.closeTab = id;
-      close.setAttribute('aria-label', 'Close ' + file.name);
-      close.textContent = '×';
-      tab.appendChild(close);
+      if (state.openTabs.length > 1) {
+        const close = document.createElement('button');
+        close.className = 'doc-tab-close';
+        close.type = 'button';
+        close.dataset.closeTab = id;
+        close.setAttribute('aria-label', 'Close ' + file.name);
+        close.textContent = '×';
+        tab.appendChild(close);
+      }
       docTabsEl.appendChild(tab);
     });
   }
 
   function closeTab(id) {
     const index = state.openTabs.indexOf(id);
-    if (index < 0) return;
+    if (index < 0 || state.openTabs.length <= 1) return;
     state.openTabs.splice(index, 1);
     if (state.activeId === id) {
       const nextId = state.openTabs[Math.min(index, state.openTabs.length - 1)];
-      if (nextId) loadFile(nextId);
-      else {
-        state.activeId = null;
-        editorEl.value = '';
-        renderPreview('');
-        updateStats('');
-        updateCursor();
-        updateDocTitle();
-        renderTree();
-        renderTabs();
-        buildToc();
-        queueSave();
-      }
+      loadFile(nextId);
     } else {
       renderTabs();
       queueSave();
@@ -512,6 +553,7 @@ const hello = name => \`Hello, \${name}!\`;
     if (!state.openTabs.includes(id)) state.openTabs.push(id);
     state.activeId = id;
     editorEl.value = f.content;
+    renderEditorHighlight();
     renderPreview(f.content);
     updateStats(f.content);
     updateDocTitle();
@@ -929,6 +971,7 @@ const hello = name => \`Hello, \${name}!\`;
   function onInput() {
     const f=activeFile(); if(!f) return;
     f.content=editorEl.value;
+    renderEditorHighlight();
     renderPreview(f.content);
     updateStats(f.content);
     debouncedBuildToc();
@@ -1215,11 +1258,12 @@ const hello = name => \`Hello, \${name}!\`;
       applyTheme(state.theme);
       applyView(state.view);
       renderTree();
-      const start = findNode(state.activeId) || (state.openTabs.length ? findNode(state.openTabs[0]) : null);
+      const start = findNode(state.activeId) || (state.openTabs.length ? findNode(state.openTabs[0]) : null) || flatFiles(state.tree)[0];
       if (start) loadFile(start.id);
       else {
         state.activeId = null;
         editorEl.value = '';
+        renderEditorHighlight();
         renderPreview('');
         updateStats('');
         updateDocTitle();
@@ -1460,6 +1504,10 @@ const hello = name => \`Hello, \${name}!\`;
 
   // editor events
   editorEl.addEventListener('input',onInput);
+  editorEl.addEventListener('scroll', () => {
+    editorHighlightEl.scrollTop = editorEl.scrollTop;
+    editorHighlightEl.scrollLeft = editorEl.scrollLeft;
+  }, { passive:true });
   editorEl.addEventListener('keyup',updateCursor);
   editorEl.addEventListener('click',updateCursor);
 
@@ -1970,11 +2018,12 @@ const hello = name => \`Hello, \${name}!\`;
       : [];
     if (validFileIds.has(state.activeId) && !state.openTabs.includes(state.activeId)) state.openTabs.push(state.activeId);
     renderTree();
-    const start=findNode(state.activeId) || (state.openTabs.length ? findNode(state.openTabs[0]) : null);
+    const start=findNode(state.activeId) || (state.openTabs.length ? findNode(state.openTabs[0]) : null) || flatFiles(state.tree)[0];
     if(start) loadFile(start.id);
     else {
       state.activeId = null;
       editorEl.value = '';
+      renderEditorHighlight();
       renderPreview('');
       updateStats('');
       updateDocTitle();
